@@ -14,7 +14,6 @@ allprojects {
 
 plugins {
     id("com.android.library")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -43,6 +42,10 @@ android {
         minSdk = 21
     }
 
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
+
     val flutter: String by lazy {
         val flutterRoot = rootProject.findProperty("flutter.sdk") as? String
             ?: System.getenv("FLUTTER_ROOT")
@@ -55,6 +58,13 @@ android {
         compileOnly(files(flutter))
         implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
         implementation("androidx.core:core-ktx:1.15.0")
+
+        testImplementation(files(flutter))
+        testImplementation("org.jetbrains.kotlin:kotlin-test")
+        testImplementation("junit:junit:4.13.2")
+        testImplementation("org.mockito:mockito-core:5.14.2")
+        testImplementation("org.robolectric:robolectric:4.14.1")
+        testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     }
 
 }

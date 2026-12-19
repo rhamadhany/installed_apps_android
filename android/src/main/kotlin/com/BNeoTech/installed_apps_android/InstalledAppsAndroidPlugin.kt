@@ -6,6 +6,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.util.Log
@@ -20,47 +21,36 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.max
 
 private const val TAG = "InstalledApps"
-
-/**
- * Icon target size in pixels.
- *
- * Sized for a 48 dp icon at ~3x density (144 px). Previously we used the
- * drawable's intrinsic size, which on adaptive-icon devices is often
- * 512×512 — that is 4-30× more pixel data than any consumer needs.
- * Downscaling to 144 px cuts per-icon memory from ~1 MB (512×512 ARGB_8888)
- * to ~80 KB.
- */
 private const val ICON_TARGET_PX = 144
-
-/** WEBP lossy quality — 85 hits the "imperceptible to humans" mark. */
 private const val ICON_WEBP_QUALITY = 85
+private const val ICON_BUFFER_INIT_BYTES = 4096
+private val EMPTY_ICON = ByteArray(0)
 
 /** InstalledAppsAndroidPlugin */
 class InstalledAppsAndroidPlugin :
     FlutterPlugin,
     MethodCallHandler {
     private lateinit var context: Context
-
-    // Long-lived scope owned by the plugin. Previously a fresh
-    // `CoroutineScope(Dispatchers.Default)` was created on every call to
-    // `getInstalledApps` — that leaked a Job per invocation, and if the
-    // engine detached mid-flight the coroutine had no supervisor to cancel
-    // it cleanly. SupervisorJob means one failing app does not cancel the
-    // whole batch.
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
+    private var scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private lateinit var channel: MethodChannel
 
     override fun onAttachedToEngine(flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
         context = flutterPluginBinding.applicationContext
+        if (!scope.isActive) {
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        }
         channel = MethodChannel(
             flutterPluginBinding.binaryMessenger,
             "com.BNeoTech.installed_apps_android/channel",
@@ -74,7 +64,13 @@ class InstalledAppsAndroidPlugin :
     ) {
         when (call.method) {
             "getInstalledApps" -> {
-                InstalledApps.getInstalledApps(context, scope, result)
+                val includeIcons = call.argument<Boolean>("includeIcons") ?: true
+                InstalledApps.getInstalledApps(context, scope, result, includeIcons)
+            }
+
+            "clearCache" -> {
+                InstalledApps.clearCache()
+                result.success(null)
             }
 
             else -> result.notImplemented()
@@ -83,49 +79,88 @@ class InstalledAppsAndroidPlugin :
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
+        scope.cancel()
     }
 }
 
+private class CachedAppEntry(
+    val lastUpdateTime: Long,
+    val metadata: Map<String, Any>,
+    val iconBytes: ByteArray?,
+    val withoutIconMap: Map<String, Any>,
+    val withIconMap: Map<String, Any>?,
+)
+
 object InstalledApps {
+    private val appCache = ConcurrentHashMap<String, CachedAppEntry>()
+
+    fun clearCache() {
+        appCache.clear()
+    }
+
     fun getInstalledApps(
         context: Context,
         scope: CoroutineScope,
         result: Result,
+        includeIcons: Boolean = true,
     ) {
         scope.launch {
+            val bitmapPool = ConcurrentLinkedQueue<Bitmap>()
             try {
                 val pm = context.packageManager
-                val packages = pm.getInstalledPackages(0)
+                val packages = withContext(Dispatchers.IO) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(0))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        pm.getInstalledPackages(0)
+                    }
+                }
 
-                val numCores = Runtime.getRuntime().availableProcessors()
+                val currentPackages = HashSet<String>(packages.size * 2)
+                val resultSlots = arrayOfNulls<Map<String, Any>>(packages.size)
+                val misses = ArrayList<Pair<Int, PackageInfo>>()
 
-                // Semaphore bounds *actual* concurrency. Each permit guards
-                // one app's full pipeline (load label, load icon, compress,
-                // encode). Bounded at numCores so heavy bitmap work does not
-                // oversubscribe the CPU pool — that would trigger GC storms
-                // and slow the whole scan on low-RAM devices.
-                //
-                // The previous code split into `numCores * 2` chunks and
-                // dispatched them all at once. Result: 2× more coroutines
-                // than threads AND no memory guard — 200+ apps could hold
-                // dozens of 512×512 ARGB bitmaps in memory simultaneously.
-                val concurrency = max(2, numCores)
-                val semaphore = Semaphore(concurrency)
+                for (i in packages.indices) {
+                    val pkg = packages[i]
+                    val pkgName = pkg.packageName
+                    currentPackages.add(pkgName)
 
-                // One coroutine per package (not per chunk). Each one
-                // suspends on the semaphore until a permit is free — this is
-                // cheap (no thread held) and keeps parallelism bounded even
-                // when the device has 500+ installed apps.
-                val results = packages
-                    .map { appInfo ->
-                        async(Dispatchers.Default) {
-                            semaphore.withPermit {
-                                processApp(appInfo, pm)
-                            }
+                    val cached = appCache[pkgName]
+                    if (cached != null && cached.lastUpdateTime == pkg.lastUpdateTime) {
+                        if (!includeIcons) {
+                            resultSlots[i] = cached.withoutIconMap
+                            continue
+                        }
+                        val withIconMap = cached.withIconMap
+                        if (withIconMap != null && cached.iconBytes != null) {
+                            resultSlots[i] = withIconMap
+                            continue
                         }
                     }
-                    .awaitAll()
-                    .filterNotNull()
+                    misses.add(i to pkg)
+                }
+
+                if (misses.isNotEmpty()) {
+                    val concurrency = max(2, Runtime.getRuntime().availableProcessors())
+                    val semaphore = Semaphore(concurrency)
+                    misses.map { (idx, pkg) ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                resultSlots[idx] = processMiss(pkg, pm, includeIcons, bitmapPool)
+                            }
+                        }
+                    }.awaitAll()
+                }
+
+                val results = ArrayList<Map<String, Any>>(packages.size)
+                for (entry in resultSlots) {
+                    if (entry != null) {
+                        results.add(entry)
+                    }
+                }
+
+                appCache.keys.retainAll(currentPackages)
 
                 withContext(Dispatchers.Main) {
                     result.success(results)
@@ -135,103 +170,110 @@ object InstalledApps {
                 withContext(Dispatchers.Main) {
                     result.error("getInstalledAppsFailed", e.message, null)
                 }
+            } finally {
+                while (true) {
+                    val bmp = bitmapPool.poll() ?: break
+                    if (!bmp.isRecycled) {
+                        bmp.recycle()
+                    }
+                }
             }
         }
     }
 
-    /**
-     * Processes a single package: reads label + icon from the APK, renders
-     * the icon to a downscaled bitmap, encodes as WEBP. Returns null if the
-     * package is broken (e.g. uninstalled mid-scan) — caller filters those
-     * out.
-     */
-    private suspend fun processApp(
+    private fun processMiss(
         appInfo: PackageInfo,
         pm: PackageManager,
+        includeIcons: Boolean,
+        bitmapPool: ConcurrentLinkedQueue<Bitmap>,
     ): Map<String, Any>? =
         try {
-            // Label: reading from APK resources — I/O bound.
-            val name = withContext(Dispatchers.IO) {
-                appInfo.applicationInfo?.loadLabel(pm)?.toString()
-                    ?: appInfo.packageName
+            val pkgName = appInfo.packageName
+            val lastUpdateTime = appInfo.lastUpdateTime
+            val cached = appCache[pkgName]
+
+            val metadata = if (cached != null && cached.lastUpdateTime == lastUpdateTime) {
+                cached.metadata
+            } else {
+                val name = appInfo.applicationInfo?.loadLabel(pm)?.toString() ?: pkgName
+                val isSystem = appInfo.applicationInfo?.flags
+                    ?.and(ApplicationInfo.FLAG_SYSTEM) != 0
+
+                mapOf<String, Any>(
+                    "name" to name,
+                    "packageName" to pkgName,
+                    "isSystem" to isSystem,
+                    "versionName" to (appInfo.versionName ?: ""),
+                    "versionCode" to PackageInfoCompat.getLongVersionCode(appInfo),
+                    "installTime" to appInfo.firstInstallTime,
+                    "lastUpdateTime" to lastUpdateTime,
+                )
             }
 
-            // Icon drawable: also I/O bound (unzips from the APK, inflates
-            // XML adaptive icons). Kept on IO so it does not steal a CPU
-            // thread from the render/compress phase.
-            val drawable = withContext(Dispatchers.IO) {
-                runCatching { appInfo.applicationInfo?.loadIcon(pm) }.getOrNull()
+            val withoutIconMap = if (cached != null && cached.lastUpdateTime == lastUpdateTime) {
+                cached.withoutIconMap
+            } else {
+                metadata + ("icon" to EMPTY_ICON)
             }
 
-            // Render + encode: pure CPU. Runs on the current dispatcher
-            // (Default) since the caller already holds a semaphore permit.
-            val icon = createIconBytes(drawable)
+            val iconBytes = if (includeIcons) {
+                val drawable = runCatching { appInfo.applicationInfo?.loadIcon(pm) }.getOrNull()
+                createIconBytes(drawable, bitmapPool)
+            } else {
+                null
+            }
 
-            val isSystem = appInfo.applicationInfo?.flags
-                ?.and(ApplicationInfo.FLAG_SYSTEM) != 0
+            val withIconMap = iconBytes?.let { metadata + ("icon" to it) }
 
-            mapOf<String, Any>(
-                "name" to name,
-                "packageName" to appInfo.packageName,
-                "icon" to icon,
-                "isSystem" to isSystem,
-                "versionName" to (appInfo.versionName ?: ""),
-                "versionCode" to PackageInfoCompat.getLongVersionCode(appInfo),
-                "installTime" to appInfo.firstInstallTime,
-                "lastUpdateTime" to appInfo.lastUpdateTime,
+            appCache[pkgName] = CachedAppEntry(
+                lastUpdateTime = lastUpdateTime,
+                metadata = metadata,
+                iconBytes = iconBytes,
+                withoutIconMap = withoutIconMap,
+                withIconMap = withIconMap,
             )
+
+            withIconMap ?: withoutIconMap
         } catch (e: Exception) {
             Log.w(TAG, "skip package ${appInfo.packageName}: ${e.message}")
             null
         }
 
-    /**
-     * Renders [drawable] into a fixed [ICON_TARGET_PX]×[ICON_TARGET_PX]
-     * ARGB_8888 bitmap and encodes it as WEBP.
-     *
-     * Changes vs. the old implementation:
-     *   - Fixed target size (144 px) instead of intrinsic size. Adaptive
-     *     icons used to allocate a 512×512 ARGB buffer per icon; that is
-     *     ~1 MB each. At 144 px it is ~80 KB — a 12× reduction.
-     *   - WEBP_LOSSY @ 85 instead of PNG @ 100. PNG is lossless and slow;
-     *     for icons (which are typically already JPEG/PNG-compressed source
-     *     art) WEBP @ 85 is visually identical and 5-10× faster to encode,
-     *     with smaller output.
-     *   - Uses `try/finally` so the intermediate bitmap is always recycled
-     *     even if `compress` throws.
-     */
-    private fun createIconBytes(drawable: Drawable?): ByteArray {
-        if (drawable == null) return ByteArray(0)
-        var target: Bitmap? = null
-        return try {
-            target = Bitmap.createBitmap(
+    private fun createIconBytes(
+        drawable: Drawable?,
+        bitmapPool: ConcurrentLinkedQueue<Bitmap>,
+    ): ByteArray {
+        if (drawable == null) return EMPTY_ICON
+        val pooled = bitmapPool.poll()
+        val target = if (pooled != null && !pooled.isRecycled) {
+            pooled.eraseColor(Color.TRANSPARENT)
+            pooled
+        } else {
+            Bitmap.createBitmap(
                 ICON_TARGET_PX,
                 ICON_TARGET_PX,
                 Bitmap.Config.ARGB_8888,
             )
+        }
+        return try {
             val canvas = Canvas(target)
             drawable.setBounds(0, 0, ICON_TARGET_PX, ICON_TARGET_PX)
             drawable.draw(canvas)
 
-            ByteArrayOutputStream().use { stream ->
+            ByteArrayOutputStream(ICON_BUFFER_INIT_BYTES).use { stream ->
                 target.compress(iconCompressFormat(), ICON_WEBP_QUALITY, stream)
                 stream.toByteArray()
             }
         } catch (e: Exception) {
             Log.w(TAG, "createIconBytes failed: ${e.message}")
-            ByteArray(0)
+            EMPTY_ICON
         } finally {
-            target?.recycle()
+            if (!target.isRecycled) {
+                bitmapPool.offer(target)
+            }
         }
     }
 
-    /**
-     * Picks the best WEBP format for the current API level.
-     *
-     *   - API 30+ : WEBP_LOSSY (explicit, non-deprecated)
-     *   - API 21-29: WEBP (deprecated on 30+, still the only WEBP encoder
-     *                available pre-30, and was lossy by default)
-     */
     private fun iconCompressFormat(): Bitmap.CompressFormat =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Bitmap.CompressFormat.WEBP_LOSSY

@@ -7,9 +7,17 @@ abstract class _InstalledAppsPlatforms {
     InstalledApps.listApps.clear();
     InstalledApps.userApps.clear();
     InstalledApps.systemApps.clear();
+    InstalledApps.listAppsPackages.clear();
   }
 
-  Future<List?> invokeGetInstalledApps() async {
-    return await channel.invokeMethod("getInstalledApps");
+  Future<void> clearNativeCache() async {
+    await channel.invokeMethod<void>("clearCache");
+  }
+
+  Future<List?> invokeGetInstalledApps({bool includeIcons = true}) async {
+    return await channel.invokeMethod(
+      "getInstalledApps",
+      <String, dynamic>{"includeIcons": includeIcons},
+    );
   }
 }

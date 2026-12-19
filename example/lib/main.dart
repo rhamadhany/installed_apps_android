@@ -42,7 +42,9 @@ class _MyAppState extends State<MyApp> {
                         app.name,
                         style: TextStyle(fontWeight: FontWeight.bold),
                       ),
-                      leading: Image.memory(app.icon),
+                      leading: app.icon.isNotEmpty
+                          ? Image.memory(app.icon)
+                          : const Icon(Icons.android),
                       subtitle: Text(
                         "${app.packageName}\nversion: ${app.versionName}",
                       ),
@@ -68,6 +70,7 @@ class _MyAppState extends State<MyApp> {
     } catch (e) {
       // print("failed to load apps: $e");
     }
+    if (!mounted) return;
     setState(() {
       isLoading = false;
     });
