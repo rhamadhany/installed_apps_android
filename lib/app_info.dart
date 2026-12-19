@@ -9,6 +9,7 @@ class AppInfo {
   final int versionCode;
   final int installTime;
   final int lastUpdateTime;
+  final bool isInstalled;
 
   AppInfo({
     required this.name,
@@ -19,6 +20,7 @@ class AppInfo {
     required this.versionCode,
     required this.installTime,
     required this.lastUpdateTime,
+    this.isInstalled = true,
   });
 
   factory AppInfo.empty()=>
@@ -31,7 +33,7 @@ class AppInfo {
         versionCode: 0,
         installTime: 0,
         lastUpdateTime: 0,
-
+        isInstalled: false,
       );
 
   factory AppInfo.fromJson(Map<String, dynamic> json) {
@@ -47,6 +49,7 @@ class AppInfo {
       versionCode: json["versionCode"],
       installTime: json["installTime"],
       lastUpdateTime: json["lastUpdateTime"],
+      isInstalled: json["isInstalled"] as bool? ?? true,
     );
   }
 
@@ -60,6 +63,7 @@ class AppInfo {
       "versionCode": versionCode,
       "installTime": installTime,
       "lastUpdateTime": lastUpdateTime,
+      "isInstalled": isInstalled,
     };
   }
 }

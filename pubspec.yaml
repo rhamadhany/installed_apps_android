@@ -1,6 +1,6 @@
 name: installed_apps_android
 description: "A Flutter plugin to enumerate installed Android apps with icons."
-version: 0.1.0
+version: 0.1.1
 homepage: https://github.com/rhamadhany/installed_apps_android
 
 environment:
