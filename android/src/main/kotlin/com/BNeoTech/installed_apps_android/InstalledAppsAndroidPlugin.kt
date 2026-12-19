@@ -2,6 +2,7 @@ package com.BNeoTech.installed_apps_android
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.LauncherApps
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -9,9 +10,13 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.UserHandle
 import android.util.Log
 import androidx.core.content.pm.PackageInfoCompat
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
@@ -41,10 +46,66 @@ private val EMPTY_ICON = ByteArray(0)
 /** InstalledAppsAndroidPlugin */
 class InstalledAppsAndroidPlugin :
     FlutterPlugin,
-    MethodCallHandler {
+    MethodCallHandler,
+    EventChannel.StreamHandler {
     private lateinit var context: Context
     private var scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private lateinit var channel: MethodChannel
+    private lateinit var eventChannel: EventChannel
+    private var eventSink: EventChannel.EventSink? = null
+    private var launcherApps: LauncherApps? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val packageCallback = object : LauncherApps.Callback() {
+        override fun onPackageAdded(
+            packageName: String,
+            user: UserHandle,
+        ) {
+            InstalledApps.invalidatePackage(packageName)
+            emitPackageEvent("added", packageName)
+        }
+
+        override fun onPackageRemoved(
+            packageName: String,
+            user: UserHandle,
+        ) {
+            InstalledApps.invalidatePackage(packageName)
+            emitPackageEvent("removed", packageName)
+        }
+
+        override fun onPackageChanged(
+            packageName: String,
+            user: UserHandle,
+        ) {
+            InstalledApps.invalidatePackage(packageName)
+            emitPackageEvent("changed", packageName)
+        }
+
+        override fun onPackagesAvailable(
+            packageNames: Array<out String>,
+            user: UserHandle,
+            replacing: Boolean,
+        ) {
+            InstalledApps.invalidatePackages(packageNames)
+            val eventType = if (replacing) "changed" else "added"
+            for (pkg in packageNames) {
+                emitPackageEvent(eventType, pkg)
+            }
+        }
+
+        override fun onPackagesUnavailable(
+            packageNames: Array<out String>,
+            user: UserHandle,
+            replacing: Boolean,
+        ) {
+            InstalledApps.invalidatePackages(packageNames)
+            if (!replacing) {
+                for (pkg in packageNames) {
+                    emitPackageEvent("removed", pkg)
+                }
+            }
+        }
+    }
 
     override fun onAttachedToEngine(flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
         context = flutterPluginBinding.applicationContext
@@ -56,6 +117,14 @@ class InstalledAppsAndroidPlugin :
             "com.BNeoTech.installed_apps_android/channel",
         )
         channel.setMethodCallHandler(this)
+
+        eventChannel = EventChannel(
+            flutterPluginBinding.binaryMessenger,
+            "com.BNeoTech.installed_apps_android/events",
+        )
+        eventChannel.setStreamHandler(this)
+
+        registerPackageCallback()
     }
 
     override fun onMethodCall(
@@ -77,9 +146,61 @@ class InstalledAppsAndroidPlugin :
         }
     }
 
+    override fun onListen(
+        arguments: Any?,
+        events: EventChannel.EventSink?,
+    ) {
+        eventSink = events
+    }
+
+    override fun onCancel(arguments: Any?) {
+        eventSink = null
+    }
+
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        unregisterPackageCallback()
+        eventChannel.setStreamHandler(null)
+        eventSink = null
         channel.setMethodCallHandler(null)
         scope.cancel()
+    }
+
+    private fun registerPackageCallback() {
+        runCatching {
+            val service = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
+            if (service != null) {
+                service.registerCallback(packageCallback, mainHandler)
+                launcherApps = service
+            }
+        }.onFailure { error ->
+            Log.w(TAG, "Unable to register LauncherApps callback: ${error.message}")
+        }
+    }
+
+    private fun unregisterPackageCallback() {
+        val service = launcherApps ?: return
+        launcherApps = null
+        runCatching {
+            service.unregisterCallback(packageCallback)
+        }.onFailure { error ->
+            Log.w(TAG, "Unable to unregister LauncherApps callback: ${error.message}")
+        }
+    }
+
+    private fun emitPackageEvent(
+        type: String,
+        packageName: String,
+    ) {
+        val sink = eventSink ?: return
+        val payload = mapOf(
+            "type" to type,
+            "packageName" to packageName,
+        )
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            sink.success(payload)
+        } else {
+            mainHandler.post { eventSink?.success(payload) }
+        }
     }
 }
 
@@ -96,6 +217,16 @@ object InstalledApps {
 
     fun clearCache() {
         appCache.clear()
+    }
+
+    fun invalidatePackage(packageName: String) {
+        appCache.remove(packageName)
+    }
+
+    fun invalidatePackages(packageNames: Array<out String>) {
+        for (pkg in packageNames) {
+            appCache.remove(pkg)
+        }
     }
 
     fun getInstalledApps(

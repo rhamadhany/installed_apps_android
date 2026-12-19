@@ -3,6 +3,9 @@ import 'package:flutter/services.dart';
 
 import 'app_info.dart';
 import 'isolate_worker.dart';
+import 'package_change_event.dart';
+
+export 'package_change_event.dart';
 
 part 'installed_apps_impl.dart';
 part 'installed_apps_platforms.dart';
@@ -22,6 +25,4 @@ class InstalledApps extends _InstalledAppsPlatforms with _InstalledAppsImpl {
   factory InstalledApps() => _instance;
 
   InstalledApps._internal();
-
 }
-

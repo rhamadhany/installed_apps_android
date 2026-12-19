@@ -306,4 +306,37 @@ internal class InstalledAppsAndroidPluginTest {
         assertEquals(0, (payload.first()["icon"] as ByteArray).size)
         Mockito.verify(appInfoSpy, Mockito.never()).loadIcon(Mockito.any(PackageManager::class.java))
     }
+
+    @Test
+    fun invalidatePackage_forcesIconReloadForThatPackageOnly() = runTest {
+        val pkgA = buildPackageInfo(pkg = "com.cache.a", label = "App A", isSystem = false)
+        val pkgB = buildPackageInfo(pkg = "com.cache.b", label = "App B", isSystem = false)
+        val spyA = pkgA.applicationInfo!!
+        val spyB = pkgB.applicationInfo!!
+        val context = mockContextWithPackages(listOf(pkgA, pkgB))
+
+        // First scan populates cache for both.
+        run {
+            val latch = CountDownLatch(1)
+            val result = Mockito.mock(MethodChannel.Result::class.java)
+            Mockito.doAnswer { latch.countDown(); null }.`when`(result).success(Mockito.any())
+            InstalledApps.getInstalledApps(context, testScope, result, includeIcons = true)
+            awaitMainLooperResult(latch)
+        }
+
+        // Invalidate only pkgA.
+        InstalledApps.invalidatePackage("com.cache.a")
+
+        // Second scan must reload only pkgA, keeping pkgB cached.
+        run {
+            val latch = CountDownLatch(1)
+            val result = Mockito.mock(MethodChannel.Result::class.java)
+            Mockito.doAnswer { latch.countDown(); null }.`when`(result).success(Mockito.any())
+            InstalledApps.getInstalledApps(context, testScope, result, includeIcons = true)
+            awaitMainLooperResult(latch)
+        }
+
+        Mockito.verify(spyA, Mockito.times(2)).loadIcon(Mockito.any(PackageManager::class.java))
+        Mockito.verify(spyB, Mockito.times(1)).loadIcon(Mockito.any(PackageManager::class.java))
+    }
 }

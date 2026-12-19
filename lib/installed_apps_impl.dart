@@ -3,6 +3,12 @@ part of "installed_apps.dart";
 mixin _InstalledAppsImpl implements _InstalledAppsPlatforms {
   Future<List<dynamic>?>? _inFlightWithIcons;
   Future<List<dynamic>?>? _inFlightWithoutIcons;
+  Stream<PackageChangeEvent>? _packageChangesStream;
+
+  /// Stream of package additions, removals, and changes reported by Android
+  /// `LauncherApps.Callback` without requiring `QUERY_ALL_PACKAGES`.
+  Stream<PackageChangeEvent> get onPackageChanged =>
+      _packageChangesStream ??= watchPackageChanges();
 
   Future<List<AppInfo>> getInstalledApps([
     List<String> excludes = const [],

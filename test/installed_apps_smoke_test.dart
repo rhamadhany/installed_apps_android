@@ -235,4 +235,61 @@ void main() {
       );
     });
   });
+
+  group('PackageChangeEvent smoke tests', () {
+    test('fromMap parses added, removed, and changed events', () {
+      final added = PackageChangeEvent.fromMap({
+        'type': 'added',
+        'packageName': 'com.example.newapp',
+      });
+      final removed = PackageChangeEvent.fromMap({
+        'type': 'removed',
+        'packageName': 'com.example.oldapp',
+      });
+      final changed = PackageChangeEvent.fromMap({
+        'type': 'unknown',
+        'packageName': 'com.example.updated',
+      });
+
+      expect(added, const PackageChangeEvent(type: PackageChangeType.added, packageName: 'com.example.newapp'));
+      expect(removed, const PackageChangeEvent(type: PackageChangeType.removed, packageName: 'com.example.oldapp'));
+      expect(changed, const PackageChangeEvent(type: PackageChangeType.changed, packageName: 'com.example.updated'));
+    });
+
+    test('onPackageChanged emits events from EventChannel', () async {
+      const eventChannelName = 'com.BNeoTech.installed_apps_android/events';
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const codec = StandardMethodCodec();
+
+      messenger.setMockMessageHandler(eventChannelName, (message) async {
+        final call = codec.decodeMethodCall(message);
+        if (call.method == 'listen' || call.method == 'cancel') {
+          return codec.encodeSuccessEnvelope(null);
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMessageHandler(eventChannelName, null));
+
+      final events = <PackageChangeEvent>[];
+      final sub = InstalledApps.instance.onPackageChanged.listen(events.add);
+
+      await messenger.handlePlatformMessage(
+        eventChannelName,
+        codec.encodeSuccessEnvelope({
+          'type': 'added',
+          'packageName': 'com.example.installed',
+        }),
+        (_) {},
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(events, [
+        const PackageChangeEvent(
+          type: PackageChangeType.added,
+          packageName: 'com.example.installed',
+        ),
+      ]);
+      await sub.cancel();
+    });
+  });
 }
