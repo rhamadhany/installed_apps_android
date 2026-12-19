@@ -1,3 +1,21 @@
+## 0.1.2
+
+### Features
+- Added optional `includeIcons` parameter (default `true`) to `getInstalledApps()` for metadata-only scans.
+- Added `clearNativeCache()` to force a fresh native rebuild when needed.
+- Added real-time `onPackageChanged` stream (`PackageChangeEvent` / `PackageChangeType`) backed by `LauncherApps.Callback` and an `EventChannel`, requiring no extra permissions or manifest changes.
+
+### Performance
+- Added native `(packageName, lastUpdateTime)` cache with synchronous fast-path for cache hits and pre-built result maps.
+- Added per-scan `Bitmap` pooling and pre-sized `ByteArrayOutputStream(4096)` for WebP icon compression.
+- Added single-flight request deduplication in Dart for concurrent `getInstalledApps()` calls.
+- Added automatic per-package native cache invalidation via `LauncherApps.Callback`.
+
+### Fixes & Docs
+- Fixed `clearList()` to also clear `InstalledApps.listAppsPackages`.
+- Guarded against `null` platform channel responses in Dart.
+- Updated `README.md` with setup guides (`<queries>` vs `QUERY_ALL_PACKAGES`), usage examples, and model references.
+
 ## 0.1.0
 
 ### Performance
