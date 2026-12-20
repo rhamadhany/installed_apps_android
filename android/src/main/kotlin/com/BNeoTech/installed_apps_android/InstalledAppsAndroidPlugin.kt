@@ -137,6 +137,12 @@ class InstalledAppsAndroidPlugin :
                 InstalledApps.getInstalledApps(context, scope, result, includeIcons)
             }
 
+            "getAppsByPackages" -> {
+                val packageNames = call.argument<List<String>>("packageNames").orEmpty()
+                val includeIcons = call.argument<Boolean>("includeIcons") ?: true
+                InstalledApps.getAppsByPackages(context, scope, packageNames, result, includeIcons)
+            }
+
             "clearCache" -> {
                 InstalledApps.clearCache()
                 result.success(null)
@@ -311,6 +317,106 @@ object InstalledApps {
             }
         }
     }
+
+    fun getAppsByPackages(
+        context: Context,
+        scope: CoroutineScope,
+        packageNames: List<String>,
+        result: Result,
+        includeIcons: Boolean = true,
+    ) {
+        val uniquePackages = LinkedHashSet<String>(packageNames.size)
+        for (pkg in packageNames) {
+            if (pkg.isNotEmpty()) {
+                uniquePackages.add(pkg)
+            }
+        }
+        if (uniquePackages.isEmpty()) {
+            result.success(emptyList<Map<String, Any>>())
+            return
+        }
+
+        scope.launch {
+            val bitmapPool = ConcurrentLinkedQueue<Bitmap>()
+            try {
+                val pm = context.packageManager
+                val pkgList = uniquePackages.toList()
+                val resultSlots = arrayOfNulls<Map<String, Any>>(pkgList.size)
+                val misses = ArrayList<Pair<Int, PackageInfo>>()
+
+                for (i in pkgList.indices) {
+                    val pkgName = pkgList[i]
+                    val pkgInfo = withContext(Dispatchers.IO) {
+                        getPackageInfoCompat(pm, pkgName)
+                    } ?: continue
+
+                    val cached = appCache[pkgName]
+                    if (cached != null && cached.lastUpdateTime == pkgInfo.lastUpdateTime) {
+                        if (!includeIcons) {
+                            resultSlots[i] = cached.withoutIconMap
+                            continue
+                        }
+                        val withIconMap = cached.withIconMap
+                        if (withIconMap != null && cached.iconBytes != null) {
+                            resultSlots[i] = withIconMap
+                            continue
+                        }
+                    }
+                    misses.add(i to pkgInfo)
+                }
+
+                if (misses.isNotEmpty()) {
+                    val concurrency = max(2, Runtime.getRuntime().availableProcessors())
+                    val semaphore = Semaphore(concurrency)
+                    misses.map { (idx, pkgInfo) ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                resultSlots[idx] = processMiss(pkgInfo, pm, includeIcons, bitmapPool)
+                            }
+                        }
+                    }.awaitAll()
+                }
+
+                val results = ArrayList<Map<String, Any>>(pkgList.size)
+                for (entry in resultSlots) {
+                    if (entry != null) {
+                        results.add(entry)
+                    }
+                }
+
+                withContext(Dispatchers.Main) {
+                    result.success(results)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "getAppsByPackages failed", e)
+                withContext(Dispatchers.Main) {
+                    result.error("getAppsByPackagesFailed", e.message, null)
+                }
+            } finally {
+                while (true) {
+                    val bmp = bitmapPool.poll() ?: break
+                    if (!bmp.isRecycled) {
+                        bmp.recycle()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun getPackageInfoCompat(
+        pm: PackageManager,
+        packageName: String,
+    ): PackageInfo? =
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(packageName, 0)
+            }
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        }
 
     private fun processMiss(
         appInfo: PackageInfo,

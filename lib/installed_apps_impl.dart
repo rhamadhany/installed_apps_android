@@ -36,6 +36,48 @@ mixin _InstalledAppsImpl implements _InstalledAppsPlatforms {
     return InstalledApps.listApps;
   }
 
+  /// Fetches metadata (and optionally icons) for a single installed package
+  /// without scanning all packages via `getInstalledPackages`.
+  ///
+  /// Returns `null` if the package is not installed or not visible.
+  /// Does not mutate [InstalledApps.listApps] and related static lists.
+  Future<AppInfo?> getAppInfo(
+    String packageName, {
+    bool includeIcons = true,
+  }) async {
+    if (packageName.isEmpty) return null;
+    final apps = await getAppsByPackages(
+      [packageName],
+      includeIcons: includeIcons,
+    );
+    return apps.isEmpty ? null : apps.first;
+  }
+
+  /// Fetches metadata (and optionally icons) for one or more specific packages
+  /// without scanning all packages via `getInstalledPackages`.
+  ///
+  /// Missing or invisible packages are skipped silently.
+  /// Does not mutate [InstalledApps.listApps] and related static lists.
+  Future<List<AppInfo>> getAppsByPackages(
+    List<String> packageNames, {
+    bool includeIcons = true,
+  }) async {
+    final uniquePackages =
+        packageNames.where((pkg) => pkg.isNotEmpty).toSet().toList();
+    if (uniquePackages.isEmpty) return const [];
+
+    final result = await invokeGetAppsByPackages(
+      uniquePackages,
+      includeIcons: includeIcons,
+    );
+    if (result == null || result.isEmpty) return const [];
+
+    return result
+        .whereType<Map>()
+        .map((e) => AppInfo.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
   Future<List<dynamic>?> _fetchRawSingleFlight({
     required bool includeIcons,
   }) {

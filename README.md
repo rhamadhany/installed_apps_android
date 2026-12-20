@@ -71,6 +71,21 @@ After calling `getInstalledApps()`, the plugin also updates its static lists:
 - `InstalledApps.systemApps`
 - `InstalledApps.listAppsPackages`
 
+### Fetch single or specific packages
+
+Fetch one or multiple packages directly via `PackageManager.getPackageInfo(...)` without scanning all installed apps. Missing or invisible packages return `null` (or are skipped) and static lists are not mutated:
+
+```dart
+// Single package (returns AppInfo?)
+final info = await InstalledApps.instance.getAppInfo('com.example.app');
+
+// Multiple packages (returns List<AppInfo>, deduplicated)
+final batch = await InstalledApps.instance.getAppsByPackages(
+  ['com.example.app1', 'com.example.app2'],
+  includeIcons: true,
+);
+```
+
 ### Listen for package changes (optional)
 
 `onPackageChanged` is lazy — if you never subscribe to it, the `EventChannel` is never opened and there is zero streaming overhead. Native cache invalidation still runs automatically in the background.

@@ -292,4 +292,76 @@ void main() {
       await sub.cancel();
     });
   });
+
+  group('getAppInfo / getAppsByPackages smoke tests', () {
+    test('getAppInfo returns null for empty packageName without channel call', () async {
+      var called = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        called = true;
+        return const [];
+      });
+
+      final info = await InstalledApps.instance.getAppInfo('');
+      expect(info, isNull);
+      expect(called, isFalse);
+    });
+
+    test('getAppInfo fetches single package and does not mutate static lists', () async {
+      InstalledApps.listApps = [
+        AppInfo.fromJson(
+          _fakeAppMap(name: 'Existing', packageName: 'com.example.existing'),
+        ),
+      ];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'getAppsByPackages');
+        expect(call.arguments, {
+          'packageNames': ['com.example.single'],
+          'includeIcons': false,
+        });
+        return [
+          _fakeAppMap(
+            name: 'Single App',
+            packageName: 'com.example.single',
+            iconBytes: Uint8List(0),
+          ),
+        ];
+      });
+
+      final info = await InstalledApps.instance.getAppInfo(
+        'com.example.single',
+        includeIcons: false,
+      );
+      expect(info, isNotNull);
+      expect(info!.packageName, 'com.example.single');
+      expect(info.icon, isEmpty);
+      expect(InstalledApps.listApps.map((e) => e.packageName), ['com.example.existing']);
+    });
+
+    test('getAppsByPackages deduplicates names and handles empty/missing cleanly', () async {
+      List<dynamic>? capturedArgs;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        capturedArgs = (call.arguments as Map)['packageNames'] as List<dynamic>;
+        return [
+          _fakeAppMap(name: 'A', packageName: 'com.example.a'),
+          _fakeAppMap(name: 'B', packageName: 'com.example.b'),
+        ];
+      });
+
+      final apps = await InstalledApps.instance.getAppsByPackages([
+        'com.example.a',
+        '',
+        'com.example.a',
+        'com.example.b',
+      ]);
+      expect(capturedArgs, ['com.example.a', 'com.example.b']);
+      expect(apps.map((e) => e.packageName), ['com.example.a', 'com.example.b']);
+
+      final empty = await InstalledApps.instance.getAppsByPackages(['', '']);
+      expect(empty, isEmpty);
+    });
+  });
 }

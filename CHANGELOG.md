@@ -1,3 +1,14 @@
+## 0.1.3
+
+### Features
+- Added `getAppInfo(packageName, {includeIcons = true})` to fetch a single package directly via `PackageManager.getPackageInfo(...)` without scanning all installed packages.
+- Added `getAppsByPackages(packageNames, {includeIcons = true})` to fetch multiple packages in one batched call with deduplication, cache reuse, bitmap pooling, and safe skipping of missing/invisible packages.
+- Neither method mutates `InstalledApps.listApps` or related static lists.
+
+### Docs & Tests
+- Updated `README.md` with `getAppInfo` and `getAppsByPackages` usage examples.
+- Added Dart and Kotlin Robolectric tests covering empty input, single/batch fetch, deduplication, cache reuse, missing packages, and ensuring `getInstalledPackages` is never called.
+
 ## 0.1.2
 
 ### Features

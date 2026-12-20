@@ -22,6 +22,19 @@ abstract class _InstalledAppsPlatforms {
     );
   }
 
+  Future<List?> invokeGetAppsByPackages(
+    List<String> packageNames, {
+    bool includeIcons = true,
+  }) async {
+    return await channel.invokeMethod(
+      "getAppsByPackages",
+      <String, dynamic>{
+        "packageNames": packageNames,
+        "includeIcons": includeIcons,
+      },
+    );
+  }
+
   Stream<PackageChangeEvent> watchPackageChanges() {
     return eventChannel
         .receiveBroadcastStream()

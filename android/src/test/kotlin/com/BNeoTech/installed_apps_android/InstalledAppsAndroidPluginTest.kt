@@ -339,4 +339,43 @@ internal class InstalledAppsAndroidPluginTest {
         Mockito.verify(spyA, Mockito.times(2)).loadIcon(Mockito.any(PackageManager::class.java))
         Mockito.verify(spyB, Mockito.times(1)).loadIcon(Mockito.any(PackageManager::class.java))
     }
+
+    @Test
+    fun getAppsByPackages_skipsMissingUsesCacheAndSkipsGetInstalledPackages() = runTest {
+        val pkgA = buildPackageInfo(pkg = "com.target.a", label = "Target A", isSystem = false)
+        val spyA = pkgA.applicationInfo!!
+        val pm = Mockito.mock(PackageManager::class.java)
+        Mockito.`when`(pm.getPackageInfo(Mockito.eq("com.target.a"), Mockito.any(PackageManager.PackageInfoFlags::class.java)))
+            .thenReturn(pkgA)
+        Mockito.`when`(pm.getPackageInfo(Mockito.eq("com.missing.app"), Mockito.any(PackageManager.PackageInfoFlags::class.java)))
+            .thenThrow(PackageManager.NameNotFoundException("not installed"))
+
+        val context = Mockito.mock(Context::class.java)
+        Mockito.`when`(context.packageManager).thenReturn(pm)
+
+        repeat(2) {
+            val latch = CountDownLatch(1)
+            val result = Mockito.mock(MethodChannel.Result::class.java)
+            Mockito.doAnswer { latch.countDown(); null }.`when`(result).success(Mockito.any())
+
+            InstalledApps.getAppsByPackages(
+                context = context,
+                scope = testScope,
+                packageNames = listOf("com.target.a", "com.missing.app", "com.target.a", ""),
+                result = result,
+                includeIcons = true,
+            )
+            awaitMainLooperResult(latch)
+
+            val captor = ArgumentCaptor.forClass(Any::class.java)
+            Mockito.verify(result).success(captor.capture())
+            @Suppress("UNCHECKED_CAST")
+            val payload = captor.value as List<Map<String, Any>>
+            assertEquals(1, payload.size)
+            assertEquals("com.target.a", payload.first()["packageName"])
+        }
+
+        Mockito.verify(pm, Mockito.never()).getInstalledPackages(Mockito.any(PackageManager.PackageInfoFlags::class.java))
+        Mockito.verify(spyA, Mockito.times(1)).loadIcon(Mockito.any(PackageManager::class.java))
+    }
 }
